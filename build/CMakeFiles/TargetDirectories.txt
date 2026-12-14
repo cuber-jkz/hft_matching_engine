@@ -1,3 +1,7 @@
 /home/rose/projects/hft_matching_engine/build/CMakeFiles/test.dir
 /home/rose/projects/hft_matching_engine/build/CMakeFiles/edit_cache.dir
 /home/rose/projects/hft_matching_engine/build/CMakeFiles/rebuild_cache.dir
+/home/rose/projects/hft_matching_engine/build/tests/CMakeFiles/test_memory_pool.dir
+/home/rose/projects/hft_matching_engine/build/tests/CMakeFiles/test.dir
+/home/rose/projects/hft_matching_engine/build/tests/CMakeFiles/edit_cache.dir
+/home/rose/projects/hft_matching_engine/build/tests/CMakeFiles/rebuild_cache.dir

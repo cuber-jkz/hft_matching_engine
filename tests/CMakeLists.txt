@@ -1,0 +1,4 @@
+include(GoogleTest)
+add_executable(test_memory_pool test_memory_pool.cpp)
+target_link_libraries(test_memory_pool PRIVATE lob_core GTest::gtest_main)
+gtest_discover_tests(test_memory_pool)

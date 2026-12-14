@@ -35,3 +35,5 @@ endif()
 # 接入系统已装好的 GTest 并开启测试
 find_package(GTest REQUIRED)
 enable_testing()
+
+add_subdirectory(tests)

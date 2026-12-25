@@ -1,6 +1,0 @@
-FixedBlockMemoryPoolTest.Alignment64Bytes 4 0.000281051
-FixedBlockMemoryPoolTest.ExhaustionReturnsNullptr 4 0.000233217
-FixedBlockMemoryPoolTest.LifoHotCacheReuse 4 0.0002377
-FixedBlockMemoryPoolTest.ConstructAndDestroyLifecycle 4 0.000231561
-FixedBlockMemoryPoolTest.SmallTypeNoCorruption 4 0.000250121
----

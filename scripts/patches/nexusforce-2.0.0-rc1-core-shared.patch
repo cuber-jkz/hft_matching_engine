@@ -1,0 +1,22 @@
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -488,9 +488,18 @@
+ add_library(NexusForceStatic STATIC ${NEXUSFORCE_STATIC_OBJECTS})
+ add_library(NexusForce::NexusForceStatic ALIAS NexusForceStatic)
+ 
++# Core-only shared library for consumers that do not need the other modules.
++add_library(NexusForceCoreShared SHARED $<TARGET_OBJECTS:NexusForceCoreSharedObjects>)
++add_library(NexusForce::core_shared ALIAS NexusForceCoreShared)
++set_target_properties(NexusForceCoreShared PROPERTIES
++        OUTPUT_NAME NexusForceCore
++        VERSION ${NEXUSFORCE_VERSION}
++        SOVERSION ${NEXUSFORCE_VERSION_MAJOR}
++)
++
+ set(NEXUSFORCE_COMPILE_TARGETS ${NEXUSFORCE_SHARED_OBJECT_TARGETS} ${NEXUSFORCE_STATIC_OBJECT_TARGETS})
+ set(NEXUSFORCE_MONOLITHIC_TARGETS NexusForce NexusForceStatic)
+-set(NEXUSFORCE_LINK_TARGETS ${NEXUSFORCE_MONOLITHIC_TARGETS} ${NEXUSFORCE_COMPONENT_TARGETS})
++set(NEXUSFORCE_LINK_TARGETS ${NEXUSFORCE_MONOLITHIC_TARGETS} ${NEXUSFORCE_COMPONENT_TARGETS} NexusForceCoreShared)
+ set(NEXUSFORCE_LIB_TARGETS ${NEXUSFORCE_COMPILE_TARGETS} ${NEXUSFORCE_LINK_TARGETS})
+ 
+ set(_nf_static_def_targets ${NEXUSFORCE_STATIC_OBJECT_TARGETS} ${NEXUSFORCE_COMPONENT_TARGETS})

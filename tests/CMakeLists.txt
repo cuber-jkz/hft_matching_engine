@@ -1,3 +1,8 @@
+# 接入系统已装好的 GTest 并开启测试
+find_package(GTest REQUIRED)
+
+enable_testing()
+
 include(GoogleTest)
 
 add_executable(test_memory_pool test_memory_pool.cpp)

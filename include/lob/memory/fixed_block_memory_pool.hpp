@@ -1,91 +1,145 @@
 #pragma once
-#include <cstddef>
-#include <cstdint>
-#include <memory>
-#include <new>
-#include <type_traits>
-#include <algorithm>
-#include <bit>
-#include <utility>
-
+#include <NeForce/core/algorithm/compare.hpp>
+#include <NeForce/core/memory/construct.hpp>
+#include <NeForce/core/memory/bit.hpp>
+#include <NeForce/core/typeinfo/type_traits.hpp>
+#include <NeForce/core/utility/scope.hpp>
 namespace lob::memory {
 
-template <typename T, std::size_t Capacity, std::size_t Alignment = alignof(T)>
-class FixedBlockMemoryPool {
-public:
-    static_assert(Capacity > 0, "Capacity must be greater than 0");
-    // TODO 1: 思考还需要哪些编译期 static_assert 约束？（对齐必须是 2 的幂？Alignment >= alignof(T)？）
-    static_assert(std::has_single_bit(Alignment), "Alignment must be the power of 2");
-    static_assert(Alignment >= alignof(T), "Alignment must be greater or equal than alignof(T)");
+    /**
+     * @brief 固定类型、固定容量的对象池
+     *
+     * 构造时一次性分配 Capacity 个连续槽位，并通过侵入式空闲链表管理
+     *
+     * @tparam T 对象类型
+     * @tparam Capacity 槽位数量
+     * @tparam Alignment 槽位对齐要求
+     * @warning 本类非线程安全，多线程访问需要由调用方同步
+     */
+    template <typename T, neforce::size_t Capacity, neforce::size_t Alignment = alignof(T)>
+    class FixedBlockMemoryPool {
+    public:
+        static_assert(Capacity > 0, "Capacity must be greater than 0");
+        static_assert(neforce::has_single_bit(Alignment), "Alignment must be the power of 2");
+        static_assert(Alignment >= alignof(T), "Alignment must be greater or equal than alignof(T)");
 
-    FixedBlockMemoryPool() {
-        void* raw_mem = ::operator new(sizeof(Slot) * Capacity, std::align_val_t{SlotAlign});
-        buffer_ = static_cast<Slot*>(raw_mem);
-        for(std::size_t i = 0; i < Capacity - 1; i++) {
-            buffer_[i].next = &buffer_[i + 1];
+        /**
+         * @brief 构造内存池并预分配全部槽位
+         * @throws std::bad_alloc 当底层 ::operator new 分配失败时抛出
+         */
+        FixedBlockMemoryPool() {
+            void* raw_mem = ::operator new(sizeof(Slot) * Capacity, std::align_val_t{SlotAlign});
+            buffer_ = static_cast<Slot*>(raw_mem);
+            for (neforce::size_t i = 0; i < Capacity - 1; i++) {
+                buffer_[i].next = &buffer_[i + 1];
+            }
+            buffer_[Capacity - 1].next = nullptr;
+            free_head_ = buffer_;
         }
-        buffer_[Capacity - 1].next = nullptr;
-        free_head_ = buffer_;
-    }
-    ~FixedBlockMemoryPool() {
-        if(buffer_ != nullptr) {
-            ::operator delete(buffer_, std::align_val_t{SlotAlign});
+
+        /**
+         * @brief 析构内存池并释放底层存储
+         * @note 不会调用仍存活对象的析构函数，调用方需先 destroy 所有已构造对象
+         */
+        ~FixedBlockMemoryPool() {
+            if (buffer_ != nullptr) {
+                ::operator delete(buffer_, std::align_val_t{SlotAlign});
+            }
         }
-    }
 
-    // 内存池持有大量底层存储，禁止拷贝与移动（思考：为什么？）
-    FixedBlockMemoryPool(const FixedBlockMemoryPool&) = delete;
-    FixedBlockMemoryPool& operator=(const FixedBlockMemoryPool&) = delete;
+        FixedBlockMemoryPool(const FixedBlockMemoryPool&) = delete;
+        FixedBlockMemoryPool& operator=(const FixedBlockMemoryPool&) = delete;
 
-    // 从池中申请原始未构造内存（O(1)，满时返回 nullptr，严禁抛异常）
-    [[nodiscard]] void* allocate() noexcept {
-        if(free_head_ == nullptr) return nullptr;
-        Slot* slot = free_head_;
-        free_head_ = slot->next;
-        free_count_--;
-        return slot->storage;
-    }
-
-    // 归还内存块至 Free-List 头部（O(1)）
-    void deallocate(void* ptr) noexcept {
-        if(ptr == nullptr) [[unlikely]] { return; }
-        Slot* slot = reinterpret_cast<Slot*>(ptr);
-        slot->next = free_head_;
-        free_head_ = slot;
-        free_count_++;
-    }
-
-    // 进阶便捷接口：完美转发参数 + 原地构造 (std::construct_at) / 显式析构 (std::destroy_at)
-    template <typename... Args>
-    [[nodiscard]] T* construct(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args...>) {
-        void* mem = allocate();
-        if (!mem) [[unlikely]] { return nullptr; }
-        return std::construct_at(static_cast<T*>(mem), std::forward<Args>(args)...);
-    }
-
-    void destroy(T* ptr) noexcept {
-        if (!ptr) [[unlikely]] {
-            return;
+        /**
+         * @brief 分配一个未构造对象的槽位
+         * @return 槽位地址，池耗尽时返回 nullptr
+         */
+        NEFORCE_LEAK_NODISCARD void* allocate() noexcept {
+            if (free_head_ == nullptr) {
+                return nullptr;
+            }
+            Slot* slot = free_head_;
+            free_head_ = slot->next;
+            free_count_--;
+            return slot->storage;
         }
-        std::destroy_at(ptr);
-        deallocate(ptr);
-    }
 
-    [[nodiscard]] std::size_t capacity() const noexcept { return Capacity; }
-    [[nodiscard]] std::size_t free_count() const noexcept { return free_count_; } // 可选，方便调试与单测
+        /**
+         * @brief 归还一个槽位
+         * @param ptr 由 allocate 或 construct 取得的地址
+         * @note ptr 其中已构造对象时应先析构该对象
+         * @warning 重复归还或传入其他内存池的指针属于未定义行为
+         */
+        void deallocate(void* ptr) noexcept {
+            if (ptr == nullptr) [[unlikely]] {
+                return;
+            }
+            Slot* slot = static_cast<Slot*>(ptr);
+            slot->next = free_head_;
+            free_head_ = slot;
+            free_count_++;
+        }
 
-private:
-    // TODO 2: 设计每个 Slot 的对齐字节存储与侵入式 FreeNode 指针
-    static constexpr std::size_t SlotAlign = std::max({Alignment, alignof(T), alignof(void*)});
-    static constexpr std::size_t RawSize = std::max(sizeof(T), sizeof(void*));
-    static constexpr std::size_t SlotSize = (RawSize + SlotAlign - 1) & ~(SlotAlign - 1);
-    union alignas(SlotAlign) Slot { Slot* next; std::byte storage[SlotSize]; };
-    static_assert(sizeof(Slot) == SlotSize);
-    Slot* buffer_{nullptr};
-    Slot* free_head_{nullptr};
-    std::size_t free_count_{Capacity};
-    // TODO 3: 思考存储数组放在栈上还是堆上（Capacity 很大比如 100 万时，直接当成员变量放栈上会怎样？）
-    // TODO 4: 构造函数中如何把所有连续 Slot 串联成 Free-List 并完成内存预热（Warm-up）？
-};
+        /**
+         * @brief 在池中就地构造一个 T 对象
+         * @tparam Args 构造函数参数类型
+         * @param args 转发给 T 构造函数的参数
+         * @return 指向新对象的指针，池耗尽时返回 nullptr
+         * @note 若 T 的构造函数抛出异常，异常会原样传播，已分配的槽位会自动归还
+         */
+        template <typename... Args>
+        NEFORCE_LEAK_NODISCARD T* construct(Args&&... args) noexcept(neforce::is_nothrow_constructible_v<T, Args...>) {
+            void* mem = allocate();
+            if (!mem) [[unlikely]] {
+                return nullptr;
+            }
+            if constexpr (!neforce::is_nothrow_constructible_v<T, Args...>) {
+                neforce::scope_fail fail([this, mem]() noexcept { deallocate(mem); });
+            }
+            return neforce::construct(static_cast<T*>(mem), neforce::forward<Args>(args)...);
+        }
+
+        /**
+         * @brief 析构对象并归还其槽位
+         * @param ptr 指向本池中仍存活对象的指针
+         */
+        void destroy(T* ptr) noexcept {
+            if (!ptr) [[unlikely]] {
+                return;
+            }
+            neforce::destroy(ptr);
+            deallocate(ptr);
+        }
+
+        /**
+         * @brief 获取池中槽位的总容量
+         * @return 编译期容量 Capacity
+         */
+        NEFORCE_NODISCARD static constexpr neforce::size_t capacity() noexcept { return Capacity; }
+
+        /**
+         * @brief 获取当前空闲槽位数量
+         * @return 空闲槽位数 [0, capacity()]
+         */
+        NEFORCE_NODISCARD neforce::size_t free_count() const noexcept { return free_count_; }
+
+    private:
+        // TODO 2: 设计每个 Slot 的对齐字节存储与侵入式 FreeNode 指针
+        static constexpr neforce::size_t SlotAlign = neforce::max({Alignment, alignof(T), alignof(void*)});
+        static constexpr neforce::size_t RawSize = neforce::max(sizeof(T), sizeof(void*));
+        static constexpr neforce::size_t SlotSize = (RawSize + SlotAlign - 1) & ~(SlotAlign - 1);
+
+        union alignas(SlotAlign) Slot {
+            Slot* next;
+            neforce::byte_t storage[SlotSize];
+        };
+        static_assert(sizeof(Slot) == SlotSize);
+
+        Slot* buffer_{nullptr};
+        Slot* free_head_{nullptr};
+        neforce::size_t free_count_{Capacity};
+        // TODO 3: 思考存储数组放在栈上还是堆上（Capacity 很大比如 100 万时，直接当成员变量放栈上会怎样？）
+        // TODO 4: 构造函数中如何把所有连续 Slot 串联成 Free-List 并完成内存预热（Warm-up）？
+    };
 
 } // namespace lob::memory
